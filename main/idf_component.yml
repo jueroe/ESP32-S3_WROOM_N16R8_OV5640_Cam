@@ -1,0 +1,10 @@
+## Managed components, downloaded into managed_components/ on the first build
+dependencies:
+  idf: ">=5.3"
+
+  ## OV5640 driver on the ESP32-S3 parallel camera interface (LCD_CAM + GDMA)
+  espressif/esp32-camera: "^2.2.0"
+
+  ## mDNS responder: makes the unit reachable as <hostname>.local, independent
+  ## of the router's DNS (not part of ESP-IDF 6.x any more)
+  espressif/mdns: "^1.14.0"

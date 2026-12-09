@@ -1,0 +1,12 @@
+idf_component_register(SRCS "main.c"
+                            "netcfg.c"
+                            "wifi.c"
+                            "discovery.c"
+                            "portal.c"
+                            "thermal.c"
+                            "camera.c"
+                            "lamp.c"
+                            "webserver.c"
+                            "webui.c"
+                            "textutil.c"
+                       INCLUDE_DIRS ".")

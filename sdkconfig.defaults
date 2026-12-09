@@ -1,0 +1,55 @@
+# Board: ESP32-S3-WROOM-1 N16R8 camera board (Freenove FNK0085 / "ESP32-S3-CAM"),
+# OV5640 sensor on the 8-bit parallel (DVP) interface.
+# Module: 16 MB quad flash, 8 MB octal PSRAM.
+
+CONFIG_IDF_TARGET="esp32s3"
+
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+
+# The camera writes its JPEG frames into PSRAM; without it a 1920x1080 frame
+# does not fit at all.  N16R8 is the octal variant.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# Console on UART0 (second USB-C socket, "COM" -> CH340) and additionally on the
+# native USB-Serial/JTAG socket ("USB", COM21 on this PC).  UART0 has the
+# DTR/RTS auto-reset wiring, which is the reliable way to flash.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y
+
+# See partitions.csv: one 4 MB factory application, no OTA slot (the board is
+# flashed over USB).
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
+
+# The access point is needed for the first setup and whenever the configured
+# network is not reachable (see wifi.c).
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=y
+
+# mDNS: the unit is reachable as <name>.local, independent of the router's DNS.
+CONFIG_LWIP_DNS_SUPPORT_MDNS_QUERIES=y
+
+# A 1920x1080 JPEG frame plus the WiFi stack are comfortable here; the camera
+# driver is told to keep one frame buffer only (see camera.c).
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
+
+# A 1920x1080 JPEG is ~130 KB.  With the default send window of 5760 bytes the
+# connection stalls after a few kilobytes as soon as the link is not perfect
+# (retransmits, weak signal) - the browser then only shows the top strip of the
+# picture.  Power save is switched off in wifi.c as well.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768
+CONFIG_LWIP_TCP_WND_DEFAULT=32768
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64
+
+# Several stream viewers, the settings page, mDNS and the captive portal use
+# sockets at the same time; the default of 10 is too tight.
+CONFIG_LWIP_MAX_SOCKETS=16
