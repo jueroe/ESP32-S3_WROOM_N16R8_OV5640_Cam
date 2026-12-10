@@ -80,6 +80,44 @@ Router angezeigte IP erreichbar. Der Name vor `.local` lässt sich im Zahnrad-Me
 unter „Netzwerkname für .local" ändern (Buchstaben, Ziffern, Bindestrich;
 leer = aus dem Gerätenamen ableiten). Eine Änderung startet das Gerät neu.
 
+## Hinter einem Reverse Proxy / unter einem Unterpfad
+
+Alle ausgelieferten Seiten verwenden ausschließlich **relative** Verweise
+(`stream?t=…`, `api/status`, `config`, `config/save`, `./`, `../`), ohne
+führenden Schrägstrich, ohne Host und ohne Port. Die Kamera kann daher unter
+einem beliebigen Unterpfad hängen, ohne dass in der Firmware etwas eingestellt
+werden muss — auch `location.hostname`/`location.origin` werden im JavaScript
+nicht benutzt.
+
+Die Endpunkte des Geräts selbst bleiben `/stream`, `/capture`, `/api/status`,
+`/config`, `/config/scan`, `/config/save` und `/config/cancel`.
+
+Beispiel nginx:
+
+```nginx
+location /cams/kamera1/ {
+    proxy_pass              http://192.168.123.189/;   # Schrägstrich am Ende!
+    proxy_http_version      1.1;
+    proxy_set_header        Host $host;
+    proxy_buffering         off;      # MJPEG nicht puffern
+    proxy_read_timeout      3600s;
+    proxy_set_header        Connection "";
+}
+```
+
+Zwei Bedingungen muss der Proxy einhalten:
+
+* **Unterpfad mit Schrägstrich am Ende** (`/cams/kamera1/`) und `proxy_pass`
+  ebenfalls mit Schrägstrich, damit das Präfix abgeschnitten wird. Relative
+  Verweise werden vom Browser gegen die eigene Adresse aufgelöst; deshalb muss
+  der Pfad *hinter* dem Präfix erhalten bleiben.
+* **Kein Puffern** für den Stream, sonst kommt das Bild in Blöcken.
+
+Weiterleitungen sind ebenfalls relativ: `/config/scan` antwortet mit
+`Location: ../config`, Abbrechen mit `Location: ../`. Damit stimmt die
+Navigation auch hinter dem Proxy.
+
+
 ## Bedienung
 
 * **`/`** – Kameraseite: Livebild, Statuszeile, Zahnrad oben rechts.

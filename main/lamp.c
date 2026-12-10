@@ -23,7 +23,9 @@ esp_err_t lamp_init(void)
 #else
     const gpio_config_t config = {
         .pin_bit_mask = 1ULL << BOARD_LAMP_GPIO,
-        .mode = GPIO_MODE_OUTPUT,
+        /* input as well: the pad level can be read back, which tells a dead
+         * output apart from a supply that collapses under load */
+        .mode = GPIO_MODE_INPUT_OUTPUT,
         .pull_up_en = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
@@ -58,7 +60,7 @@ void lamp_on(void)
     gpio_set_level(BOARD_LAMP_GPIO, 1);
     if (!s_on) {
         s_on = true;
-        ESP_LOGI(TAG, "illumination on");
+        ESP_LOGI(TAG, "illumination on (pad level %d)", gpio_get_level(BOARD_LAMP_GPIO));
     }
 #endif
 }
@@ -80,4 +82,13 @@ void lamp_off(void)
 bool lamp_is_on(void)
 {
     return s_on;
+}
+
+int lamp_read_level(void)
+{
+#if BOARD_LAMP_GPIO >= 0
+    return gpio_get_level(BOARD_LAMP_GPIO);
+#else
+    return -1;
+#endif
 }

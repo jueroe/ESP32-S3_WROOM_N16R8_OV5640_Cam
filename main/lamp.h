@@ -29,3 +29,10 @@ void lamp_off(void);
 
 /** True while the output drives the transistor. */
 bool lamp_is_on(void);
+
+/**
+ * Level actually present on the lamp pin (0/1), or -1 when no lamp is fitted.
+ * Reads the pad back, so a dark LED with "on" in the status means the supply
+ * collapsed rather than the firmware giving up.
+ */
+int lamp_read_level(void);

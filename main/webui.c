@@ -50,7 +50,7 @@ const char WEBUI_HTML_STYLE[] =
     "</style></head><body>";
 
 const char WEBUI_GEAR_BUTTON[] =
-    "<a class=\"icon\" href=\"/config\" title=\"Einstellungen\" aria-label=\"Einstellungen\">"
+    "<a class=\"icon\" href=\"config\" title=\"Einstellungen\" aria-label=\"Einstellungen\">"
     "<svg viewBox=\"0 0 24 24\" width=\"22\" height=\"22\" fill=\"none\" stroke=\"currentColor\" "
     "stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\">"
     "<circle cx=\"12\" cy=\"12\" r=\"3\"/>"
@@ -68,6 +68,9 @@ const char WEBUI_GEAR_BUTTON[] =
  * as long as the element has a source.  Taking the source away (or hiding the
  * tab) ends the connection, and the idle timeout in camera.c switches the
  * sensor off.  A failed or refused stream is retried with a growing delay.
+ *
+ * Every URL in here is relative and without host or port: the page also has to
+ * work when a reverse proxy serves it under a prefix such as /cams/kamera1/.
  */
 const char WEBUI_INDEX_SCRIPT[] =
     "(function(){"
@@ -99,7 +102,7 @@ const char WEBUI_INDEX_SCRIPT[] =
     "function start(){"
     "wanted=true;clearTimeout(timer);"
     "if(document.visibilityState!=='visible'){label('bereit');return;}"
-    "img.src='/stream?t='+Date.now();"
+    "img.src='stream?t='+Date.now();"
     "label('Kamera wird gestartet …');"
     "}"
     "function stop(){wanted=false;clearTimeout(timer);img.src=blank;label('Kamera aus');}"
@@ -114,7 +117,7 @@ const char WEBUI_INDEX_SCRIPT[] =
     "});"
     "window.addEventListener('pagehide',stop);"
     "function refresh(){"
-    "fetch('/api/status',{cache:'no-store'}).then(function(r){return r.json();}).then(function(s){"
+    "fetch('api/status',{cache:'no-store'}).then(function(r){return r.json();}).then(function(s){"
     "var c=s.camera;"
     "meta.textContent=c.framesize+' · '+c.fps+' B/s · JPEG '+c.quality"
     "+(s.lamp&&s.lamp.on?' · Licht an':'');"

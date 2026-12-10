@@ -34,7 +34,8 @@ static const char *TAG = "webserver";
 /* Room for the whole page; the settings page carries the network list too */
 #define INDEX_PAGE_SIZE  8192
 #define CONFIG_PAGE_SIZE 12288
-#define MESSAGE_PAGE_SIZE 1024
+/* head + style alone are already beyond 1 KB, plus title and detail text */
+#define MESSAGE_PAGE_SIZE 3072
 
 /* Networks shown in the settings page, and how long a scan is reused */
 #define SCAN_MAX_APS 16
@@ -91,6 +92,44 @@ static void temperature_text(char *out, size_t size)
             *c = ',';
         }
     }
+}
+
+/*
+ * Relative reference to the root of the page set: "./" when the request is one
+ * level below it, "../" one level deeper, and so on.
+ *
+ * The device never learns the prefix a reverse proxy mounts it under (e.g.
+ * /cams/kamera1/).  It does not have to: a relative reference is resolved by
+ * the browser against its own address, so the proxy prefix cancels out.  All
+ * that matters is how many path segments the request URI has *below* that
+ * root, and that is exactly what the server sees.
+ */
+static void root_reference(const char *uri, char *out, size_t size)
+{
+    if (out == NULL || size < 3) {
+        return;
+    }
+
+    int slashes = 0;
+    for (const char *c = uri; *c != '\0' && *c != '?' && *c != '#'; c++) {
+        if (*c == '/') {
+            slashes++;
+        }
+    }
+
+    /* one "/" belongs to the root itself; every further one is a directory
+     * the browser has to climb out of */
+    const int levels = slashes > 1 ? slashes - 1 : 0;
+    size_t used = 0;
+    for (int i = 0; i < levels && used + 3 < size; i++) {
+        memcpy(&out[used], "../", 3);
+        used += 3;
+    }
+    if (used == 0) {
+        memcpy(out, "./", 3);
+        return;
+    }
+    out[used] = '\0';
 }
 
 static void url_decode(const char *source, size_t length, char *target, size_t size)
@@ -211,13 +250,19 @@ static esp_err_t send_message(httpd_req_t *req, int status, const char *title,
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "kein Speicher");
     }
 
-    snprintf(page, MESSAGE_PAGE_SIZE,
+    char root[32];
+    root_reference(req->uri, root, sizeof(root));
+
+    const int written = snprintf(page, MESSAGE_PAGE_SIZE,
              "%s%s%s"
-             "<header><a class=\"icon\" href=\"/\" title=\"Zur Kamera\" "
+             "<header><a class=\"icon\" href=\"%s\" title=\"Zur Kamera\" "
              "aria-label=\"Zur Kamera\">&larr;</a><h1>%s</h1></header>"
              "<main><p class=\"note\" style=\"font-size:15px\">%s</p>"
-             "<p class=\"note\"><a href=\"/\">zur Kamera</a></p></main></body></html>",
-             WEBUI_HTML_HEAD, title, WEBUI_HTML_STYLE, title, detail);
+             "<p class=\"note\"><a href=\"%s\">zur Kamera</a></p></main></body></html>",
+             WEBUI_HTML_HEAD, title, WEBUI_HTML_STYLE, root, title, detail, root);
+    if (written < 0 || (size_t)written >= MESSAGE_PAGE_SIZE) {
+        ESP_LOGW(TAG, "message page truncated (%d of %d bytes)", written, MESSAGE_PAGE_SIZE);
+    }
 
     httpd_resp_set_status(req, status == 200   ? "200 OK"
                                : status == 503 ? "503 Service Unavailable"
@@ -281,17 +326,25 @@ static esp_err_t handler_index(httpd_req_t *req)
 /* Stream and snapshot                                                       */
 /* ------------------------------------------------------------------------- */
 
-static esp_err_t handler_stream(httpd_req_t *req)
-{
-    if (camera_acquire() != ESP_OK) {
-        return send_message(req, 503, "Kamera nicht verf&uuml;gbar",
-                            "Der Sensor lie&szlig; sich nicht starten. Die Ursache steht im "
-                            "seriellen Log (Kabel am Anschluss &bdquo;COM&ldquo;, 115200 Baud).");
-    }
+/*
+ * esp_http_server serves every request from a single task.  A handler that
+ * streams for minutes would block that task, so /config and /api/status would
+ * stay silent until the viewer closes the page.  httpd_req_async_handler_begin()
+ * hands the socket over and the rest of the stream runs in its own task: the
+ * status line keeps updating, the settings page opens in a second tab, and a
+ * second viewer is served.
+ */
+typedef struct {
+    httpd_req_t *req;
+    int fps;
+} stream_job_t;
 
-    netcfg_t cfg;
-    netcfg_load(&cfg);
-    const int fps = cfg.fps > 0 ? cfg.fps : 10;
+static void stream_task(void *argument)
+{
+    stream_job_t *job = (stream_job_t *)argument;
+    httpd_req_t *req = job->req;
+    const int fps = job->fps;
+    free(job);
 
     /* Without TCP_NODELAY the small boundary/header writes are held back by
      * Nagle until the next frame is acknowledged, which costs a noticeable
@@ -352,13 +405,51 @@ static esp_err_t handler_stream(httpd_req_t *req)
         }
     }
 
-    camera_release();
     const int64_t duration_us = esp_timer_get_time() - started_us;
-    ESP_LOGI(TAG, "stream ended after %u frames in %lld ms (%lld.%lld B/s)", frames,
-             (long long)(duration_us / 1000),
-             (long long)(frames * 1000000LL / (duration_us > 0 ? duration_us : 1)),
-             (long long)((frames * 10000000LL / (duration_us > 0 ? duration_us : 1)) % 10));
-    return result;
+    ESP_LOGI(TAG, "stream ended after %u frames in %lld ms", frames,
+             (long long)(duration_us / 1000));
+
+    camera_release();
+    /* frees the request and gives the socket back to the server */
+    httpd_req_async_handler_complete(req);
+    vTaskDelete(NULL);
+}
+
+static esp_err_t handler_stream(httpd_req_t *req)
+{
+    if (camera_acquire() != ESP_OK) {
+        return send_message(req, 503, "Kamera nicht verf&uuml;gbar",
+                            "Der Sensor lie&szlig; sich nicht starten. Die Ursache steht im "
+                            "seriellen Log (Kabel am Anschluss &bdquo;COM&ldquo;, 115200 Baud).");
+    }
+
+    netcfg_t cfg;
+    netcfg_load(&cfg);
+
+    stream_job_t *job = calloc(1, sizeof(*job));
+    if (job == NULL) {
+        camera_release();
+        return send_message(req, 503, "Kein Speicher",
+                            "Der Stream konnte nicht gestartet werden. Bitte die Seite neu laden.");
+    }
+    job->fps = cfg.fps > 0 ? cfg.fps : 10;
+
+    const esp_err_t err = httpd_req_async_handler_begin(req, &job->req);
+    if (err != ESP_OK) {
+        free(job);
+        camera_release();
+        return send_message(req, 503, "Stream nicht m&ouml;glich",
+                            "Der Server konnte die Verbindung nicht &uuml;bernehmen.");
+    }
+
+    if (xTaskCreate(stream_task, "mjpeg", 4096, job, 5, NULL) != pdPASS) {
+        camera_release();
+        httpd_req_async_handler_complete(job->req);
+        free(job);
+        return ESP_OK; /* socket already handed over, the connection just ends */
+    }
+
+    return ESP_OK;
 }
 
 static esp_err_t handler_capture(httpd_req_t *req)
@@ -432,9 +523,9 @@ static esp_err_t handler_config(httpd_req_t *req)
     page_t page = {.cursor = buffer, .left = CONFIG_PAGE_SIZE, .ok = true};
     page_add(&page, "%s%s &ndash; Einstellungen%s", WEBUI_HTML_HEAD, title, WEBUI_HTML_STYLE);
     page_add(&page,
-             "<header><a class=\"icon\" href=\"/\" title=\"Zur Kamera\" "
+             "<header><a class=\"icon\" href=\"./\" title=\"Zur Kamera\" "
              "aria-label=\"Zur Kamera\">&larr;</a><h1>Einstellungen</h1></header>"
-             "<main><form method=\"post\" action=\"/config/save\">");
+             "<main><form method=\"post\" action=\"config/save\">");
 
     char hostname[NETCFG_HOSTNAME_MAX * 6];
     char host_escape[NETCFG_HOSTNAME_MAX * 6];
@@ -481,7 +572,7 @@ static esp_err_t handler_config(httpd_req_t *req)
              "<input id=\"password\" name=\"password\" type=\"password\" maxlength=\"63\" "
              "autocomplete=\"off\">"
              "<p class=\"note\">Gespeichert: <code>%s</code>. "
-             "<a href=\"/config/scan\">Netzwerke neu suchen</a></p></fieldset>",
+             "<a href=\"config/scan\">Netzwerke neu suchen</a></p></fieldset>",
              current_ssid);
 
     page_add(&page, "<fieldset><legend>Bild</legend><label for=\"framesize\">Aufl&ouml;sung</label>"
@@ -504,13 +595,16 @@ static esp_err_t handler_config(httpd_req_t *req)
              (unsigned)cfg.quality, NETCFG_FPS_MIN, NETCFG_FPS_MAX, NETCFG_FPS_MIN,
              NETCFG_FPS_MAX, (unsigned)cfg.fps);
 
-    page_add(&page,
-             "<fieldset><legend>Ausrichtung und Bildregler</legend>"
-             "<label class=\"chk\"><input type=\"checkbox\" name=\"hflip\" value=\"1\"%s> "
-             "Horizontal spiegeln</label>"
-             "<label class=\"chk\"><input type=\"checkbox\" name=\"vflip\" value=\"1\"%s> "
-             "Vertikal spiegeln</label>"
-             "<label for=\"brightness\">Helligkeit</label>",
+    page_add(&page, "<fieldset><legend>Ausrichtung und Bildregler</legend>"
+                    /* Marks that the checkbox values below really come from the
+                     * form.  Without it a request that omits the fields (a
+                     * script, an old page) would silently switch them off. */
+                    "<input type=\"hidden\" name=\"picture_form\" value=\"1\">"
+                    "<label class=\"chk\"><input type=\"checkbox\" name=\"hflip\" value=\"1\"%s> "
+                    "Horizontal spiegeln</label>"
+                    "<label class=\"chk\"><input type=\"checkbox\" name=\"vflip\" value=\"1\"%s> "
+                    "Vertikal spiegeln</label>"
+                    "<label for=\"brightness\">Helligkeit</label>",
              cfg.hflip ? " checked" : "", cfg.vflip ? " checked" : "");
     add_level_options(&page, "brightness", cfg.brightness);
     page_add(&page, "<label for=\"contrast\">Kontrast</label>");
@@ -552,7 +646,7 @@ static esp_err_t handler_config(httpd_req_t *req)
 
     page_add(&page,
              "<div class=\"row\"><button class=\"cancel\" type=\"submit\" "
-             "formaction=\"/config/cancel\" formnovalidate>Abbrechen</button>"
+             "formaction=\"config/cancel\" formnovalidate>Abbrechen</button>"
              "<button class=\"save\" type=\"submit\">Speichern</button></div>"
              "</form></main></body></html>");
 
@@ -570,15 +664,24 @@ static esp_err_t handler_config_scan(httpd_req_t *req)
     ESP_LOGI(TAG, "fresh network scan requested");
     refresh_scan(true);
 
+    /* relative to the request, so a proxy mount point keeps working */
+    char target[48];
+    char root[32];
+    root_reference(req->uri, root, sizeof(root));
+    snprintf(target, sizeof(target), "%sconfig", root);
+
     httpd_resp_set_status(req, "303 See Other");
-    httpd_resp_set_hdr(req, "Location", "/config");
+    httpd_resp_set_hdr(req, "Location", target);
     return httpd_resp_send(req, NULL, 0);
 }
 
 static esp_err_t handler_config_cancel(httpd_req_t *req)
 {
+    char root[32];
+    root_reference(req->uri, root, sizeof(root));
+
     httpd_resp_set_status(req, "303 See Other");
-    httpd_resp_set_hdr(req, "Location", "/");
+    httpd_resp_set_hdr(req, "Location", root);
     return httpd_resp_send(req, NULL, 0);
 }
 
@@ -724,12 +827,17 @@ static esp_err_t handler_config_save(httpd_req_t *req)
         }
     }
 
-    /* checkboxes are only sent when they are ticked */
-    next.hflip = form_value(body, "hflip", raw, sizeof(raw)) && raw[0] != '\0';
-    next.vflip = form_value(body, "vflip", raw, sizeof(raw)) && raw[0] != '\0';
+    /* checkboxes are only sent when they are ticked.  The hidden marker tells
+     * "the form was submitted" apart from "this request does not speak about
+     * them", so a script that only changes the name cannot switch the lamp or
+     * the mirroring off by accident. */
+    if (form_value(body, "picture_form", raw, sizeof(raw))) {
+        next.hflip = form_value(body, "hflip", raw, sizeof(raw)) && raw[0] != '\0';
+        next.vflip = form_value(body, "vflip", raw, sizeof(raw)) && raw[0] != '\0';
 #if BOARD_LAMP_GPIO >= 0
-    next.lamp = form_value(body, "lamp", raw, sizeof(raw)) && raw[0] != '\0';
+        next.lamp = form_value(body, "lamp", raw, sizeof(raw)) && raw[0] != '\0';
 #endif
+    }
 
     const bool network_changed =
         strcmp(next.ssid, current.ssid) != 0 || strcmp(next.password, current.password) != 0 ||
@@ -805,15 +913,15 @@ static esp_err_t handler_status(httpd_req_t *req)
     snprintf(json, sizeof(json),
              "{\"name\":\"%s\",\"ip\":\"%s\",\"ssid\":\"%s\",\"rssi\":%d,"
              "\"uptime_s\":%lld,\"temp_c\":%s,\"free_heap\":%u,\"free_psram\":%u,"
-             "\"ap\":%s,\"capture\":\"/capture\","
-             "\"lamp\":{\"enabled\":%s,\"on\":%s},"
+             "\"ap\":%s,\"capture\":\"capture\","
+             "\"lamp\":{\"enabled\":%s,\"on\":%s,\"pin\":%d},"
              "\"camera\":{\"active\":%s,\"sensor\":\"%s\",\"framesize\":\"%s\",\"quality\":%u,"
              "\"fps\":%u,\"timeout_s\":%u,\"viewers\":%d}}",
              name, wifi_ap_active() ? wifi_ap_ip_address() : wifi_ip_address(), ssid, wifi_rssi(),
              (long long)(esp_timer_get_time() / 1000000), temperature,
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), wifi_ap_active() ? "true" : "false",
-             cfg.lamp ? "true" : "false", lamp_is_on() ? "true" : "false",
+             cfg.lamp ? "true" : "false", lamp_is_on() ? "true" : "false", lamp_read_level(),
              camera_is_active() ? "true" : "false", camera_sensor_name(),
              camera_framesizes(NULL)[cfg.framesize].label, (unsigned)cfg.quality, (unsigned)cfg.fps,
              (unsigned)cfg.timeout_s, camera_viewer_count());
@@ -858,8 +966,11 @@ static esp_err_t handler_ncsi(httpd_req_t *req)
 static esp_err_t handler_captive(httpd_req_t *req)
 {
     ESP_LOGD(TAG, "%s %s -> redirect", req->method == HTTP_POST ? "POST" : "GET", req->uri);
+    char root[32];
+    root_reference(req->uri, root, sizeof(root));
+
     httpd_resp_set_status(req, "303 See Other");
-    httpd_resp_set_hdr(req, "Location", "/");
+    httpd_resp_set_hdr(req, "Location", root);
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, NULL, 0);
 }
