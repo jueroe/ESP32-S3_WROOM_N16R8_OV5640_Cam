@@ -105,6 +105,20 @@ location /cams/kamera1/ {
 }
 ```
 
+Beispiel Caddy (so auf einem Raspberry Pi im Einsatz, von außen über DynDNS
+getestet). `handle_path` schneidet das Präfix ab, `flush_interval -1` schaltet
+das Puffern für den Stream ab; TLS macht Caddy selbst:
+
+```caddy
+kamera.example.org {
+    handle_path /cams/kamera1/* {
+        reverse_proxy 192.168.123.189:80 {
+            flush_interval -1
+        }
+    }
+}
+```
+
 Zwei Bedingungen muss der Proxy einhalten:
 
 * **Unterpfad mit Schrägstrich am Ende** (`/cams/kamera1/`) und `proxy_pass`
